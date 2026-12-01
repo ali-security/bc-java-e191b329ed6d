@@ -16,6 +16,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.security.InvalidKeyException;
 import java.security.Signature;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPrivateKey;
@@ -52,6 +53,7 @@ import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x509.X509ObjectIdentifiers;
 import org.bouncycastle.jcajce.spec.OpenSSHPrivateKeySpec;
 import org.bouncycastle.jcajce.spec.OpenSSHPublicKeySpec;
+import org.bouncycastle.jcajce.spec.TLSRSAPremasterSecretParameterSpec;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.encoders.Base64;
@@ -752,6 +754,169 @@ public class RSATest
         oaepDigestCheck("SHA3-512", NISTObjectIdentifiers.id_sha3_512, pub2048Key, priv2048Key, rand, Hex.decode("7b7870bb5ae52276a8b06b59f7321043afb1fa4e5dbca9f14bcce9efaacded531f090646ab0f8701b012cc93c51e0a8591043e6457cde1950f4ffc8ad87d946622ea48a70f95f40c22d88679eb92c10c19db487fd64857d723daf4ccfe749fdd05e6c0be28de57e09d3b5a0981322b6cc7a9743a50eec355a7af5bdcdcddc5e279ad90f599b68c47fdb39916c7a597cf989169e8667fd8602e88c9c128085d0e158ea75eeb37919a91cdf3f2cd5394adaadc4a2f25a6222d2637cb464841dc5820e54843495cb97af6b19edc72f137123813f5d78503232f79e4f617be3a9f09b0206634a2ecfe457dbd71d2d3d8e3dbca486e75e543f559dcea3112ad50a21d"));
 
         testPSSKeys();
+
+        testTLSRSAPremasterSecret(priv2048Key, pub2048Key);
+        testTLSRSAPremasterSecret(fact.generatePrivate(privKeySpec), fact.generatePublic(pubKeySpec));
+        testTLSRSAPremasterSecret(noCrtKey, fact.generatePublic(pubKeySpec));
+    }
+
+    /*
+     * Raw PKCS#1 v1.5 block: type || padding || 0x00 || message, encrypted without further padding.
+     */
+    private byte[] encryptRawPKCS1Block(PublicKey pubKey, int blockType, int padLength, byte[] message,
+        int zeroPadIndex, int separator, SecureRandom random)
+        throws Exception
+    {
+        int blockLength = (((RSAPublicKey)pubKey).getModulus().bitLength() - 1) / 8;
+        isTrue("inconsistent PKCS#1 block length", 1 + padLength + 1 + message.length == blockLength);
+
+        byte[] block = new byte[blockLength];
+        block[0] = (byte)blockType;
+        for (int i = 1; i <= padLength; ++i)
+        {
+            int b;
+            do
+            {
+                b = random.nextInt() & 0xFF;
+            }
+            while (b == 0);
+            block[i] = (byte)b;
+        }
+        if (zeroPadIndex > 0)
+        {
+            block[zeroPadIndex] = 0x00;
+        }
+        block[padLength + 1] = (byte)separator;
+        System.arraycopy(message, 0, block, padLength + 2, message.length);
+
+        Cipher c = Cipher.getInstance("RSA/NONE/NoPadding", "BC");
+        c.init(Cipher.ENCRYPT_MODE, pubKey, random);
+        return c.doFinal(block);
+    }
+
+    private void checkTLSRSAFallback(String label, String mode, PrivateKey privKey, byte[] encPms, int version, byte[] pms)
+        throws Exception
+    {
+        Cipher c = Cipher.getInstance(mode, "BC");
+        byte[] r1 = null, r2 = null;
+        try
+        {
+            c.init(Cipher.DECRYPT_MODE, privKey, new TLSRSAPremasterSecretParameterSpec(version), new SecureRandom());
+            r1 = c.doFinal(encPms);
+            c.init(Cipher.DECRYPT_MODE, privKey, new TLSRSAPremasterSecretParameterSpec(version), new SecureRandom());
+            r2 = c.doFinal(encPms);
+        }
+        catch (Exception e)
+        {
+            fail("TLS RSA " + mode + " (" + label + "): exception thrown for invalid premaster secret " + e.toString(), e);
+        }
+
+        isTrue("TLS RSA " + mode + " (" + label + "): wrong fallback length", r1.length == 48 && r2.length == 48);
+        isTrue("TLS RSA " + mode + " (" + label + "): invalid premaster secret accepted", !areEqual(pms, r1) && !areEqual(pms, r2));
+        isTrue("TLS RSA " + mode + " (" + label + "): fallback not random", !areEqual(r1, r2));
+    }
+
+    /*
+     * CVE-2024-30171: decryption of a TLS RSA premaster secret must not throw or otherwise reveal whether
+     * the PKCS#1 padding or the version number was correct.
+     */
+    private void testTLSRSAPremasterSecret(PrivateKey privKey, PublicKey pubKey)
+        throws Exception
+    {
+        SecureRandom random = new SecureRandom();
+        int version = 0x0303;
+        int blockLength = (((RSAPublicKey)pubKey).getModulus().bitLength() - 1) / 8;
+        int padLength = blockLength - 2 - 48;
+
+        byte[] pms = new byte[48];
+        random.nextBytes(pms);
+        pms[0] = (byte)(version >>> 8);
+        pms[1] = (byte)version;
+
+        Cipher enc = Cipher.getInstance("RSA/NONE/PKCS1Padding", "BC");
+        enc.init(Cipher.ENCRYPT_MODE, pubKey, random);
+        byte[] encPms = enc.doFinal(pms);
+
+        byte[] wrongVersionPms = Arrays.clone(pms);
+        wrongVersionPms[1] = 0x02;
+
+        byte[] longMessage = new byte[49];
+        longMessage[0] = 0x03;
+        System.arraycopy(pms, 0, longMessage, 1, 48);
+
+        byte[][] invalid = new byte[][] {
+            enc.doFinal(wrongVersionPms),
+            encryptRawPKCS1Block(pubKey, 0x01, padLength, pms, 0, 0x00, random),
+            encryptRawPKCS1Block(pubKey, 0x02, padLength, pms, padLength / 2, 0x00, random),
+            encryptRawPKCS1Block(pubKey, 0x02, padLength, pms, 0, 0x01, random),
+            encryptRawPKCS1Block(pubKey, 0x02, padLength - 1, longMessage, 0, 0x00, random),
+            encryptRawPKCS1Block(pubKey, 0x02, padLength + 1, Arrays.copyOfRange(pms, 0, 47), 0, 0x00, random),
+        };
+        String[] invalidLabels = new String[] {
+            "version mismatch", "block type 1", "zero in padding", "missing separator", "wrong length", "short message"
+        };
+
+        String[] modes = new String[] { "RSA/NONE/PKCS1Padding", "RSA/ECB/PKCS1Padding", "RSA/NONE/NoPadding", "RSA" };
+        for (int m = 0; m != modes.length; m++)
+        {
+            String mode = modes[m];
+            Cipher c = Cipher.getInstance(mode, "BC");
+
+            c.init(Cipher.DECRYPT_MODE, privKey, new TLSRSAPremasterSecretParameterSpec(version), random);
+            isTrue("TLS RSA " + mode + ": wrong output size", c.getOutputSize(encPms.length) == 48);
+            isTrue("TLS RSA " + mode + ": premaster secret not recovered", areEqual(pms, c.doFinal(encPms)));
+
+            // incremental, into an output buffer
+            c.init(Cipher.DECRYPT_MODE, privKey, new TLSRSAPremasterSecretParameterSpec(version), random);
+            c.update(encPms, 0, 10);
+            byte[] buf = new byte[60];
+            int len = c.doFinal(encPms, 10, encPms.length - 10, buf, 5);
+            isTrue("TLS RSA " + mode + ": wrong output length", len == 48);
+            isTrue("TLS RSA " + mode + ": premaster secret not recovered (buffer)", areEqual(pms, Arrays.copyOfRange(buf, 5, 53)));
+
+            c.init(Cipher.DECRYPT_MODE, privKey, new TLSRSAPremasterSecretParameterSpec(version), random);
+            try
+            {
+                c.doFinal(encPms, 0, encPms.length, new byte[47], 0);
+                fail("TLS RSA " + mode + ": short output buffer not detected");
+            }
+            catch (javax.crypto.ShortBufferException e)
+            {
+                // expected
+            }
+
+            for (int i = 0; i != invalid.length; i++)
+            {
+                checkTLSRSAFallback(invalidLabels[i], mode, privKey, invalid[i], version, pms);
+            }
+            checkTLSRSAFallback("version mismatch (spec)", mode, privKey, encPms, 0x0302, pms);
+
+            byte[] garbage = new byte[blockLength + 1];
+            random.nextBytes(garbage);
+            garbage[0] = 0;
+            checkTLSRSAFallback("garbage", mode, privKey, garbage, version, pms);
+
+            byte[] tooBig = new byte[blockLength + 1];
+            Arrays.fill(tooBig, (byte)0xFF);
+            checkTLSRSAFallback("ciphertext >= modulus", mode, privKey, tooBig, version, pms);
+
+            try
+            {
+                c.init(Cipher.DECRYPT_MODE, pubKey, new TLSRSAPremasterSecretParameterSpec(version), random);
+                fail("TLS RSA " + mode + ": public key accepted");
+            }
+            catch (InvalidKeyException e)
+            {
+                isTrue("TLS RSA " + mode + ": wrong message", "RSA private key required for TLS decryption".equals(e.getMessage()));
+            }
+
+            // a regular init afterwards is unaffected by the TLS mode
+            if (mode.indexOf("PKCS1Padding") > 0)
+            {
+                c.init(Cipher.DECRYPT_MODE, privKey);
+                isTrue("TLS RSA " + mode + ": PKCS1 decryption after TLS init", areEqual(pms, c.doFinal(encPms)));
+            }
+        }
     }
 
     private void testPSSKeys()
