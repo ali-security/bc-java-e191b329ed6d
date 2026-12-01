@@ -34,6 +34,7 @@ org.bouncycastle.pqc.crypto.test.AllTests
 org.bouncycastle.jce.provider.test.AllTests
 org.bouncycastle.jce.provider.test.nist.AllTests
 org.bouncycastle.jcajce.provider.test.AllTests
+org.bouncycastle.ldap.test.AllTests
 "
 
 rm -rf "$OUT"
