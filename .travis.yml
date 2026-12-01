@@ -1,3 +1,22 @@
 language: java
 jdk:
   - openjdk8
+install:
+  - curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-1.10.14-bin.tar.gz | tar xz -C $HOME
+  - export ANT_HOME=$HOME/apache-ant-1.10.14 && export PATH=$ANT_HOME/bin:$PATH
+  - ant -version
+  - ant -f ant/jdk15+.xml build-provider
+  # CVE-2025-8916 CheckNameConstraintsTest fixtures: upstream's mal-* certs from bc-test-data
+  # (added in r1rv79, not in this tag), pinned by sha256, placed where the test's
+  # getResourceAsStream resolves them.
+  - mkdir -p prov/src/test/resources/org/bouncycastle/jce/provider/test
+  - for f in mal-root mal-ca1 mal-ca2 mal-leaf; do curl -fsSL -o prov/src/test/resources/org/bouncycastle/jce/provider/test/$f.crt https://raw.githubusercontent.com/bcgit/bc-test-data/r1rv79/pkix/$f.crt; done
+  - |
+    (cd prov/src/test/resources/org/bouncycastle/jce/provider/test && printf '%s\n' \
+      'b716b63b59552ad4cdbc057010bcbb358a02160a104d8a61d1d9fe37c7c27fc4  mal-root.crt' \
+      'd57b061cd2f8ec0a21d226f3f6930404a7c8cc4a2fc2cda1e7161c26ec319d1f  mal-ca1.crt' \
+      'dd069af9c092d59cfc9f0c2b3086c8ff2aebb52069c7f5a34fa9424651e93195  mal-ca2.crt' \
+      'af143a9dbebdafb1a1e133aec4e825ef1807c73aa242255488b5ec55995fc6d5  mal-leaf.crt' \
+      | sha256sum -c -)
+script:
+  - bash .travis/bcprov-tests.sh

@@ -1,0 +1,87 @@
+# Seal: build-and-pack only. The test suite runs on Travis (.travis.yml).
+# Mirrors upstream's build15+ (ant build-provider + META-INF/services injection)
+# followed by jar_process.sh's `sh add_module.sh prov` (Java 9/11/15 MRJAR layers).
+name: seal-build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JDKs and Ant
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/seal-tools
+          key: bc-jdks-8u292b10-9p181-11.0.11p9-15.0.2p7-ant1.10.14
+
+      - name: Download JDKs and Ant
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/seal-tools
+          fetch() {
+            name=$1; url=$2
+            stage=$(mktemp -d)
+            curl -fsSL "$url" | tar xz -C "$stage"
+            d=$(dirname "$(dirname "$(find "$stage" -path '*/bin/javac' | head -1)")")
+            mv "$d" ~/seal-tools/$name
+          }
+          fetch jdk8  https://github.com/AdoptOpenJDK/openjdk8-binaries/releases/download/jdk8u292-b10/OpenJDK8U-jdk_x64_linux_hotspot_8u292b10.tar.gz
+          fetch jdk9  https://github.com/AdoptOpenJDK/openjdk9-binaries/releases/download/jdk-9%2B181/OpenJDK9U-jdk_x64_linux_hotspot_9_181.tar.gz
+          fetch jdk11 https://github.com/AdoptOpenJDK/openjdk11-binaries/releases/download/jdk-11.0.11%2B9/OpenJDK11U-jdk_x64_linux_hotspot_11.0.11_9.tar.gz
+          fetch jdk15 https://github.com/AdoptOpenJDK/openjdk15-binaries/releases/download/jdk-15.0.2%2B7/OpenJDK15U-jdk_x64_linux_hotspot_15.0.2_7.tar.gz
+          curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-1.10.14-bin.tar.gz | tar xz -C ~/seal-tools
+
+      - name: Install JDKs at the paths build15+/add_module.sh expect
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /usr/lib/jvm /usr/local
+          sudo cp -a ~/seal-tools/jdk8  /usr/local/openjdk-8
+          sudo cp -a ~/seal-tools/jdk9  /usr/lib/jvm/java-9-openjdk-amd64
+          sudo cp -a ~/seal-tools/jdk11 /usr/local/openjdk-11
+          sudo cp -a ~/seal-tools/jdk15 /usr/local/openjdk-15
+          for j in /usr/local/openjdk-8 /usr/lib/jvm/java-9-openjdk-amd64 /usr/local/openjdk-11 /usr/local/openjdk-15; do
+            "$j/bin/javac" -version
+          done
+          echo "$HOME/seal-tools/apache-ant-1.10.14/bin" >> "$GITHUB_PATH"
+
+      - name: Build provider jar (build15+ steps)
+        run: |
+          set -euo pipefail
+          export JAVA_HOME=/usr/local/openjdk-8
+          export PATH=$JAVA_HOME/bin:$PATH
+          ant -version
+          ant -f ant/jdk15+.xml build-provider
+          tar cf - prov/src/main/resources/META-INF | (cd build/artifacts/jdk1.5/jars/; tar xf -)
+          cd build/artifacts/jdk1.5/jars/
+          mv prov/src/main/resources/META-INF .
+          jar uf bcprov-jdk15on*.jar META-INF
+          rm -r prov META-INF
+
+      - name: Add Java 9/11/15 MRJAR layers (jar_process.sh)
+        run: |
+          set -euo pipefail
+          cp build/artifacts/jdk1.5/jars/bcprov-jdk15on-*.jar .
+          sh add_module.sh prov
+          rm -f bcprov-jdk15on-*.jar
+
+      - name: Stage jar under its published name
+        run: |
+          set -euo pipefail
+          suffix=$(sed -n 's/^release.suffix: *//p' bc-build.properties | tr -d '\r ')
+          name=$(sed -n 's/^release.name: *//p' bc-build.properties | tr -d '\r ')
+          mkdir -p seal-dist
+          cp "build/artifacts/jdk1.5/jars/bcprov-jdk15on-${suffix}.jar" "seal-dist/bcprov-jdk15on-${name}.jar"
+          ls -l seal-dist
+          unzip -l seal-dist/*.jar | tail -1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bcprov-jdk15on
+          path: seal-dist/*.jar
