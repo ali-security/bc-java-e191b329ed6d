@@ -101,6 +101,8 @@ public abstract class ASN1Set
     protected final ASN1Encodable[] elements;
     protected final boolean isSorted;
 
+    protected volatile ASN1Encodable[] sortedElements;
+
     /**
      * return an ASN1Set from the given object.
      *
@@ -227,6 +229,7 @@ public abstract class ASN1Set
     {
         this.elements = ASN1EncodableVector.EMPTY_ELEMENTS;
         this.isSorted = true;
+        this.sortedElements = elements;
     }
 
     /**
@@ -242,6 +245,7 @@ public abstract class ASN1Set
 
         this.elements = new ASN1Encodable[]{ element };
         this.isSorted = true;
+        this.sortedElements = elements;
     }
 
     /**
@@ -269,6 +273,7 @@ public abstract class ASN1Set
 
         this.elements = tmp;
         this.isSorted = doSort || tmp.length < 2;
+        this.sortedElements = isSorted ? tmp : null;
     }
 
     /**
@@ -291,12 +296,25 @@ public abstract class ASN1Set
 
         this.elements = tmp;
         this.isSorted = doSort || tmp.length < 2;
+        this.sortedElements = isSorted ? tmp : null;
     }
 
     ASN1Set(boolean isSorted, ASN1Encodable[] elements)
     {
         this.elements = elements;
         this.isSorted = isSorted || elements.length < 2;
+        this.sortedElements = this.isSorted ? elements : null;
+    }
+
+    /**
+     * Create a SET sharing the given elements and, when already known, their DER order.
+     * The elements are in DER order themselves exactly when sortedElements is the same array.
+     */
+    ASN1Set(ASN1Encodable[] elements, ASN1Encodable[] sortedElements)
+    {
+        this.elements = elements;
+        this.isSorted = (sortedElements == elements);
+        this.sortedElements = sortedElements;
     }
 
     public Enumeration getObjects()
@@ -408,18 +426,21 @@ public abstract class ASN1Set
      */
     ASN1Primitive toDERObject()
     {
-        ASN1Encodable[] tmp;
-        if (isSorted)
+        ASN1Encodable[] sorted = sortedElements;
+        if (sorted == null)
         {
-            tmp = elements;
-        }
-        else
-        {
-            tmp = (ASN1Encodable[])elements.clone();
-            sort(tmp);
+            /*
+             * Sort a copy and only then publish it, through the volatile field so that its sorted
+             * contents are visible with it: another thread re-encoding this SET at the same
+             * time must find either no cached order or a complete one, never one part way through
+             * the sort.
+             */
+            sorted = (ASN1Encodable[])elements.clone();
+            sort(sorted);
+            sortedElements = sorted;
         }
 
-        return new DERSet(true, tmp);
+        return new DERSet(true, sorted);
     }
 
     /**
@@ -428,7 +449,7 @@ public abstract class ASN1Set
      */
     ASN1Primitive toDLObject()
     {
-        return new DLSet(isSorted, elements);
+        return new DLSet(elements, sortedElements);
     }
 
     boolean asn1Equals(ASN1Primitive other)

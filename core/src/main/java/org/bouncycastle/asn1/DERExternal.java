@@ -66,7 +66,33 @@ public class DERExternal
     int encodedLength()
         throws IOException
     {
-        return this.getEncoded().length;
+        /*
+         * The contents are those of the SEQUENCE built here, under an equally short EXTERNAL tag.
+         * Measure them, rather than encoding this EXTERNAL in full: an enclosing object asks for the
+         * length before writing the encoding, so a full encoding here doubled the work at every
+         * level of nesting.
+         */
+        return buildSequence().encodedLength();
+    }
+
+    private ASN1Sequence buildSequence()
+    {
+        ASN1EncodableVector v = new ASN1EncodableVector(4);
+        if (directReference != null)
+        {
+            v.add(directReference);
+        }
+        if (indirectReference != null)
+        {
+            v.add(indirectReference);
+        }
+        if (dataValueDescriptor != null)
+        {
+            v.add(dataValueDescriptor);
+        }
+        v.add(new DERTaggedObject(true, encoding, externalContent));
+
+        return new DERSequence(v);
     }
 
     /* (non-Javadoc)
