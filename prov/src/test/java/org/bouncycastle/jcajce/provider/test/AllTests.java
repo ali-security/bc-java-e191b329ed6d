@@ -27,6 +27,7 @@ public class AllTests
         suite.addTestSuite(RandomTest.class);
         suite.addTestSuite(RFC3211WrapTest.class);
         suite.addTestSuite(BouncyCastleProviderTest.class);
+        suite.addTestSuite(CRLNestingDepthTest.class);
 
         return new BCTestSetup(suite);
     }

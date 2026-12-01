@@ -11,13 +11,17 @@ class LazyEncodedSequence
     extends ASN1Sequence
 {
     private byte[] encoded;
+    private final int contentsLevel;
+    private final int contentsMaxLevel;
 
-    LazyEncodedSequence(byte[] encoded) throws IOException
+    LazyEncodedSequence(byte[] encoded, int contentsLevel, int contentsMaxLevel) throws IOException
     {
         // NOTE: Initially, the actual 'elements' will be empty
         super();
 
         this.encoded = encoded;
+        this.contentsLevel = contentsLevel;
+        this.contentsMaxLevel = contentsMaxLevel;
     }
 
     public synchronized ASN1Encodable getObjectAt(int index)
@@ -31,7 +35,7 @@ class LazyEncodedSequence
     {
         if (null != encoded)
         {
-            return new LazyConstructionEnumeration(encoded);
+            return new LazyConstructionEnumeration(encoded, contentsLevel, contentsMaxLevel);
         }
 
         return super.getObjects();
@@ -115,7 +119,7 @@ class LazyEncodedSequence
         {
             ASN1EncodableVector v = new ASN1EncodableVector();
 
-            Enumeration en = new LazyConstructionEnumeration(encoded);
+            Enumeration en = new LazyConstructionEnumeration(encoded, contentsLevel, contentsMaxLevel);
             while (en.hasMoreElements())
             {
                 v.add((ASN1Primitive)en.nextElement());

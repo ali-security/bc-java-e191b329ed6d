@@ -160,6 +160,30 @@ public class DLExternalTest
     public void testNestedEncoding()
         throws Exception
     {
+        // each EXTERNAL level here is two constructed levels (EXTERNAL + [0] EXPLICIT), so the parsed
+        // structure goes deeper than the default org.bouncycastle.asn1.max_cons_depth (64).
+        String maxConsDepth = System.getProperty("org.bouncycastle.asn1.max_cons_depth");
+        System.setProperty("org.bouncycastle.asn1.max_cons_depth", "256");
+        try
+        {
+            nestedEncodingTest();
+        }
+        finally
+        {
+            if (maxConsDepth == null)
+            {
+                System.clearProperty("org.bouncycastle.asn1.max_cons_depth");
+            }
+            else
+            {
+                System.setProperty("org.bouncycastle.asn1.max_cons_depth", maxConsDepth);
+            }
+        }
+    }
+
+    private void nestedEncodingTest()
+        throws Exception
+    {
         CountingContent content = new CountingContent(4 * NESTING_DEPTH);
 
         ASN1Primitive nested = new DLSequence(content);
